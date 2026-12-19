@@ -82,6 +82,9 @@ class MoneyPrinterSourceTests(unittest.TestCase):
             "iATR",
             "iRSI",
             "iMACD",
+            "CopyBuffer",
+            "IndicatorRelease",
+            "const Candle &current",
             "CalculateLot",
             "TrendConfirmed",
             "ConfluenceConfirmed",
@@ -118,6 +121,22 @@ class MoneyPrinterSourceTests(unittest.TestCase):
         for token in required:
             with self.subTest(token=token):
                 self.assertIn(token, SOURCE)
+
+    def test_indicator_handles_and_references(self):
+        required = [
+            "CopyBuffer",
+            "IndicatorRelease",
+            "const Candle &current",
+            "const Candle &previous",
+            "const Candle &candle",
+            "const Candle &prior",
+        ]
+        for token in required:
+            with self.subTest(token=token):
+                self.assertIn(token, SOURCE)
+        for forbidden in ["MODE_MAIN", "MODE_SIGNAL", "PRICE_CLOSE, 1)"]:
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, SOURCE)
 
     def test_delimiters_are_balanced(self):
         self.assertTrue(delimiters_are_balanced(SOURCE))

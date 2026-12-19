@@ -75,6 +75,13 @@ int DayDay = -1;
 double DayStartEquity = 0.0;
 bool DailyHalted = false;
 ulong PartialClosedTickets[];
+int FastEMAHandle = INVALID_HANDLE;
+int SlowEMAHandle = INVALID_HANDLE;
+int HigherFastEMAHandle = INVALID_HANDLE;
+int HigherSlowEMAHandle = INVALID_HANDLE;
+int RSIHandle = INVALID_HANDLE;
+int MACDHandle = INVALID_HANDLE;
+int ATRHandle = INVALID_HANDLE;
 
 Candle ReadCandle(ENUM_TIMEFRAMES timeframe, int shift)
 {
@@ -87,7 +94,7 @@ Candle ReadCandle(ENUM_TIMEFRAMES timeframe, int shift)
    return candle;
 }
 
-bool BullishEngulfing(Candle current, Candle previous)
+bool BullishEngulfing(const Candle &current, const Candle &previous)
 {
    return current.close > current.open &&
           previous.close < previous.open &&
@@ -95,7 +102,7 @@ bool BullishEngulfing(Candle current, Candle previous)
           current.close >= previous.open;
 }
 
-bool BearishEngulfing(Candle current, Candle previous)
+bool BearishEngulfing(const Candle &current, const Candle &previous)
 {
    return current.close < current.open &&
           previous.close > previous.open &&
@@ -103,7 +110,7 @@ bool BearishEngulfing(Candle current, Candle previous)
           current.close <= previous.open;
 }
 
-bool BullishPinBar(Candle candle)
+bool BullishPinBar(const Candle &candle)
 {
    double body = MathAbs(candle.close - candle.open);
    double range = candle.high - candle.low;
@@ -115,7 +122,7 @@ bool BullishPinBar(Candle candle)
    return lowerWick >= 2.0 * body && upperWick <= body && candle.close > midpoint;
 }
 
-bool BearishPinBar(Candle candle)
+bool BearishPinBar(const Candle &candle)
 {
    double body = MathAbs(candle.close - candle.open);
    double range = candle.high - candle.low;
@@ -127,31 +134,76 @@ bool BearishPinBar(Candle candle)
    return upperWick >= 2.0 * body && lowerWick <= body && candle.close < midpoint;
 }
 
-bool BullishInsideBreakout(Candle current, Candle previous, Candle prior)
+bool BullishInsideBreakout(const Candle &current, const Candle &previous, const Candle &prior)
 {
    bool inside = previous.high < prior.high && previous.low > prior.low;
    return inside && current.high > previous.high;
 }
 
-bool BearishInsideBreakout(Candle current, Candle previous, Candle prior)
+bool BearishInsideBreakout(const Candle &current, const Candle &previous, const Candle &prior)
 {
    bool inside = previous.high < prior.high && previous.low > prior.low;
    return inside && current.low < previous.low;
 }
 
+bool CopyIndicatorBufferValue(int handle, int bufferNumber, int shift, double &value)
+{
+   if(handle == INVALID_HANDLE)
+      return false;
+   double buffer[1];
+   if(CopyBuffer(handle, bufferNumber, shift, 1, buffer) != 1)
+      return false;
+   value = buffer[0];
+   return true;
+}
+
+double ReadATR()
+{
+   double atr = 0.0;
+   if(!CopyIndicatorBufferValue(ATRHandle, 0, 1, atr))
+      return 0.0;
+   return atr;
+}
+
+void ReleaseHandle(int &handle)
+{
+   if(handle != INVALID_HANDLE)
+   {
+      IndicatorRelease(handle);
+      handle = INVALID_HANDLE;
+   }
+}
+
+void ReleaseIndicators()
+{
+   ReleaseHandle(FastEMAHandle);
+   ReleaseHandle(SlowEMAHandle);
+   ReleaseHandle(HigherFastEMAHandle);
+   ReleaseHandle(HigherSlowEMAHandle);
+   ReleaseHandle(RSIHandle);
+   ReleaseHandle(MACDHandle);
+   ReleaseHandle(ATRHandle);
+}
+
 bool BullTrend()
 {
+   double fast = 0.0;
+   double slow = 0.0;
+   if(!CopyIndicatorBufferValue(FastEMAHandle, 0, 1, fast) ||
+      !CopyIndicatorBufferValue(SlowEMAHandle, 0, 1, slow))
+      return false;
    double closePrice = iClose(_Symbol, InpTrendTimeframe, 1);
-   double fast = iMA(_Symbol, InpTrendTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
-   double slow = iMA(_Symbol, InpTrendTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
    return closePrice > fast && fast > slow;
 }
 
 bool BearTrend()
 {
+   double fast = 0.0;
+   double slow = 0.0;
+   if(!CopyIndicatorBufferValue(FastEMAHandle, 0, 1, fast) ||
+      !CopyIndicatorBufferValue(SlowEMAHandle, 0, 1, slow))
+      return false;
    double closePrice = iClose(_Symbol, InpTrendTimeframe, 1);
-   double fast = iMA(_Symbol, InpTrendTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
-   double slow = iMA(_Symbol, InpTrendTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
    return closePrice < fast && fast < slow;
 }
 
@@ -163,9 +215,12 @@ bool TrendConfirmed(bool buy)
       return false;
    if(!InpUseHigherTimeframe)
       return true;
+   double fast = 0.0;
+   double slow = 0.0;
+   if(!CopyIndicatorBufferValue(HigherFastEMAHandle, 0, 1, fast) ||
+      !CopyIndicatorBufferValue(HigherSlowEMAHandle, 0, 1, slow))
+      return false;
    double closePrice = iClose(_Symbol, InpHigherTimeframe, 1);
-   double fast = iMA(_Symbol, InpHigherTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
-   double slow = iMA(_Symbol, InpHigherTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
    if(buy)
       return closePrice > fast && fast > slow;
    return closePrice < fast && fast < slow;
@@ -184,7 +239,9 @@ bool ConfluenceConfirmed(bool buy, double atr)
    }
    if(InpUseRSI)
    {
-      double rsi = iRSI(_Symbol, InpEntryTimeframe, InpRSIPeriod, PRICE_CLOSE, 1);
+      double rsi = 0.0;
+      if(!CopyIndicatorBufferValue(RSIHandle, 0, 1, rsi))
+         return false;
       if(buy && rsi <= InpRSIThreshold)
          return false;
       if(!buy && rsi >= InpRSIThreshold)
@@ -192,8 +249,11 @@ bool ConfluenceConfirmed(bool buy, double atr)
    }
    if(InpUseMACD)
    {
-      double main = iMACD(_Symbol, InpEntryTimeframe, InpMACDFast, InpMACDSlow, InpMACDSignal, PRICE_CLOSE, MODE_MAIN, 1);
-      double signal = iMACD(_Symbol, InpEntryTimeframe, InpMACDFast, InpMACDSlow, InpMACDSignal, PRICE_CLOSE, MODE_SIGNAL, 1);
+      double main = 0.0;
+      double signal = 0.0;
+      if(!CopyIndicatorBufferValue(MACDHandle, 0, 1, main) ||
+         !CopyIndicatorBufferValue(MACDHandle, 1, 1, signal))
+         return false;
       if(buy && main <= signal)
          return false;
       if(!buy && main >= signal)
@@ -327,7 +387,7 @@ void EvaluateEntry()
    Candle prior = ReadCandle(InpEntryTimeframe, 3);
    if(signal.time == 0 || previous.time == 0 || prior.time == 0)
       return;
-   double atr = iATR(_Symbol, InpEntryTimeframe, InpATRPeriod, 1);
+   double atr = ReadATR();
    if(atr <= 0.0)
       return;
    double spread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
@@ -397,7 +457,7 @@ double InitialRiskMoney(double entry, double takeProfit, double volume)
 
 void ManagePositions()
 {
-   double atr = iATR(_Symbol, InpEntryTimeframe, InpATRPeriod, 1);
+   double atr = ReadATR();
    long stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    double minDistance = stopsLevel * _Point;
    double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
@@ -563,6 +623,35 @@ int OnInit()
        InpRolloverMinute < 0 || InpRolloverMinute > 59 ||
        InpRolloverWindowMinutes < 0 || InpRolloverWindowMinutes > 720))
       return INIT_PARAMETERS_INCORRECT;
+   FastEMAHandle = iMA(_Symbol, InpTrendTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   SlowEMAHandle = iMA(_Symbol, InpTrendTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   ATRHandle = iATR(_Symbol, InpEntryTimeframe, InpATRPeriod);
+   bool invalidHandle = FastEMAHandle == INVALID_HANDLE ||
+                        SlowEMAHandle == INVALID_HANDLE ||
+                        ATRHandle == INVALID_HANDLE;
+   if(InpUseHigherTimeframe)
+   {
+      HigherFastEMAHandle = iMA(_Symbol, InpHigherTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+      HigherSlowEMAHandle = iMA(_Symbol, InpHigherTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+      invalidHandle = invalidHandle || HigherFastEMAHandle == INVALID_HANDLE ||
+                      HigherSlowEMAHandle == INVALID_HANDLE;
+   }
+   if(InpUseRSI)
+   {
+      RSIHandle = iRSI(_Symbol, InpEntryTimeframe, InpRSIPeriod, PRICE_CLOSE);
+      invalidHandle = invalidHandle || RSIHandle == INVALID_HANDLE;
+   }
+   if(InpUseMACD)
+   {
+      MACDHandle = iMACD(_Symbol, InpEntryTimeframe, InpMACDFast, InpMACDSlow, InpMACDSignal, PRICE_CLOSE);
+      invalidHandle = invalidHandle || MACDHandle == INVALID_HANDLE;
+   }
+   if(invalidHandle)
+   {
+      Print("Money Printer 1.0: indicator handle creation failed: ", GetLastError());
+      ReleaseIndicators();
+      return INIT_FAILED;
+   }
    if(InpUsePartialClose &&
       AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
       Print("Money Printer 1.0: partial close requires a hedging account");
@@ -578,6 +667,7 @@ int OnInit()
 
 void OnDeinit(const int reason)
 {
+   ReleaseIndicators();
    Print("Money Printer 1.0 removed");
 }
 
