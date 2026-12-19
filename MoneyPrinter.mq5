@@ -58,6 +58,10 @@ input int InpRolloverHour = 0;
 input int InpRolloverMinute = 0;
 input int InpRolloverWindowMinutes = 15;
 
+input group "Dashboard"
+input bool InpDashboardEnabled = true;
+input int InpDashboardRefreshSeconds = 30;
+
 struct Candle
 {
    datetime time;
@@ -82,6 +86,18 @@ int HigherSlowEMAHandle = INVALID_HANDLE;
 int RSIHandle = INVALID_HANDLE;
 int MACDHandle = INVALID_HANDLE;
 int ATRHandle = INVALID_HANDLE;
+double DashboardClosedProfit = 0.0;
+double DashboardWinRate = 0.0;
+double DashboardMaxDrawdown = 0.0;
+double PeakEquity = 0.0;
+int DashboardClosedDeals = 0;
+int DashboardOpenCount = 0;
+int DashboardOpenLinesCount = 0;
+string DashboardOpenLines[5];
+int DashboardRecentCount = 0;
+ulong DashboardRecentTickets[5];
+datetime DashboardRecentTimes[5];
+double DashboardRecentProfits[5];
 
 void ReadCandle(ENUM_TIMEFRAMES timeframe, int shift, Candle &candle)
 {
@@ -596,6 +612,137 @@ void UpdateDailyLoss()
    }
 }
 
+void AddRecentDeal(ulong ticket, datetime time, double profit)
+{
+   for(int i = 0; i < 4; i++)
+   {
+      DashboardRecentTickets[i] = DashboardRecentTickets[i + 1];
+      DashboardRecentTimes[i] = DashboardRecentTimes[i + 1];
+      DashboardRecentProfits[i] = DashboardRecentProfits[i + 1];
+   }
+   DashboardRecentTickets[4] = ticket;
+   DashboardRecentTimes[4] = time;
+   DashboardRecentProfits[4] = profit;
+   if(DashboardRecentCount < 5)
+      DashboardRecentCount++;
+}
+
+void UpdateHistoryStats()
+{
+   DashboardClosedProfit = 0.0;
+   DashboardWinRate = 0.0;
+   DashboardClosedDeals = 0;
+   DashboardRecentCount = 0;
+   int wins = 0;
+   if(!HistorySelect(0, TimeCurrent()))
+      return;
+   int total = HistoryDealsTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = HistoryDealGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(HistoryDealGetString(ticket, DEAL_SYMBOL) != _Symbol)
+         continue;
+      if(HistoryDealGetInteger(ticket, DEAL_MAGIC) != (long)InpMagicNumber)
+         continue;
+      long entry = HistoryDealGetInteger(ticket, DEAL_ENTRY);
+      if(entry == DEAL_ENTRY_IN)
+         continue;
+      double net = HistoryDealGetDouble(ticket, DEAL_PROFIT) +
+                   HistoryDealGetDouble(ticket, DEAL_SWAP) +
+                   HistoryDealGetDouble(ticket, DEAL_COMMISSION);
+      DashboardClosedProfit += net;
+      DashboardClosedDeals++;
+      if(net > 0.0)
+         wins++;
+      AddRecentDeal(ticket, (datetime)HistoryDealGetInteger(ticket, DEAL_TIME), net);
+   }
+   if(DashboardClosedDeals > 0)
+      DashboardWinRate = (double)wins / (double)DashboardClosedDeals * 100.0;
+}
+
+void UpdateOpenPositions()
+{
+   DashboardOpenCount = 0;
+   DashboardOpenLinesCount = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber)
+         continue;
+      DashboardOpenCount++;
+      if(DashboardOpenLinesCount < 5)
+      {
+         long type = PositionGetInteger(POSITION_TYPE);
+         double volume = PositionGetDouble(POSITION_VOLUME);
+         double profit = PositionGetDouble(POSITION_PROFIT);
+         DashboardOpenLines[DashboardOpenLinesCount] = StringFormat("#%I64u %s %.2f P/L %.2f",
+            ticket, type == POSITION_TYPE_BUY ? "BUY" : "SELL", volume, profit);
+         DashboardOpenLinesCount++;
+      }
+   }
+}
+
+void UpdateEquityStats()
+{
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(PeakEquity <= 0.0 || equity > PeakEquity)
+      PeakEquity = equity;
+   if(PeakEquity > 0.0)
+   {
+      double drawdown = (PeakEquity - equity) / PeakEquity * 100.0;
+      if(drawdown > DashboardMaxDrawdown)
+         DashboardMaxDrawdown = drawdown;
+   }
+}
+
+void UpdateDashboard()
+{
+   if(!InpDashboardEnabled)
+   {
+      Comment("");
+      return;
+   }
+   UpdateEquityStats();
+   UpdateOpenPositions();
+   UpdateHistoryStats();
+   string text = "Money Printer 1.0 Dashboard\n";
+   if(DailyHalted)
+      text += "Status: HALTED - daily loss limit\n";
+   else if(!WithinTradingSession())
+      text += "Status: Outside trading session\n";
+   else
+      text += "Status: Trading\n";
+   text += StringFormat("Equity: %.2f\n", AccountInfoDouble(ACCOUNT_EQUITY));
+   text += StringFormat("EA closed P/L: %.2f\n", DashboardClosedProfit);
+   text += StringFormat("Win rate: %.1f%% (%d deals)\n", DashboardWinRate, DashboardClosedDeals);
+   text += StringFormat("Max DD (session): %.2f%%\n", DashboardMaxDrawdown);
+   text += StringFormat("Open positions: %d\n", DashboardOpenCount);
+   if(DashboardOpenCount == 0)
+      text += "Open: none\n";
+   for(int i = 0; i < DashboardOpenLinesCount; i++)
+      text += DashboardOpenLines[i] + "\n";
+   text += "Recent closed deals (last 5):\n";
+   if(DashboardRecentCount == 0)
+      text += "  none\n";
+   for(int i = 0; i < DashboardRecentCount; i++)
+      text += StringFormat("  %s #%I64u P/L %.2f\n",
+         TimeToString(DashboardRecentTimes[i], TIME_DATE | TIME_MINUTES),
+         DashboardRecentTickets[i], DashboardRecentProfits[i]);
+   text += StringFormat("Refresh: %d seconds", InpDashboardRefreshSeconds);
+   Comment(text);
+}
+
+void OnTimer()
+{
+   if(InpDashboardEnabled)
+      UpdateDashboard();
+}
+
 int OnInit()
 {
    if(InpRiskPercent <= 0.0 || InpRiskPercent > 10.0 ||
@@ -623,6 +770,8 @@ int OnInit()
       (InpRolloverHour < 0 || InpRolloverHour > 23 ||
        InpRolloverMinute < 0 || InpRolloverMinute > 59 ||
        InpRolloverWindowMinutes < 0 || InpRolloverWindowMinutes > 720))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpDashboardRefreshSeconds < 5 || InpDashboardRefreshSeconds > 3600)
       return INIT_PARAMETERS_INCORRECT;
    FastEMAHandle = iMA(_Symbol, InpTrendTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
    SlowEMAHandle = iMA(_Symbol, InpTrendTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
@@ -661,13 +810,24 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);
    LastEntryBarTime = iTime(_Symbol, InpEntryTimeframe, 0);
    DayStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+   PeakEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+   DashboardMaxDrawdown = 0.0;
    ArrayResize(PartialClosedTickets, 0);
+   if(InpDashboardEnabled)
+   {
+      EventSetTimer(InpDashboardRefreshSeconds);
+      UpdateDashboard();
+   }
+   else
+      Comment("");
    Print("Money Printer 1.0 initialized");
    return INIT_SUCCEEDED;
 }
 
 void OnDeinit(const int reason)
 {
+   EventKillTimer();
+   Comment("");
    ReleaseIndicators();
    Print("Money Printer 1.0 removed");
 }

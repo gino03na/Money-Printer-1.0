@@ -55,8 +55,14 @@ The EA uses the timeframe inputs rather than depending on the chart timeframe, b
 | `InpUseSessionFilter` | `false` | Restricts entries to a daily hours window |
 | `InpAvoidRollover` | `true` | Blocks entries around broker rollover |
 | `InpMaxDailyLossPercent` | `3.0` | Daily equity loss halt; set to `0` to disable |
+| `InpDashboardEnabled` | `true` | Enables the on-chart dashboard |
+| `InpDashboardRefreshSeconds` | `30` | Dashboard refresh interval |
 
 Partial closing uses `PositionClosePartial`, which MQL5 supports for hedging accounts. It is disabled by default and does not run on netting accounts. Session and rollover controls use broker server time and do not read an economic calendar.
+
+## On-chart dashboard
+
+The EA displays an on-chart dashboard using MQL5 `Comment()`. It shows trading status, account equity, EA closed profit, deal win rate, session maximum drawdown, open positions, and the last five closed deals for the current symbol and magic number. The dashboard refreshes every 30 seconds by default and is cleared when the EA is removed. Press **Ctrl+B** in MetaTrader 5 to toggle chart comments.
 
 ## Verification
 

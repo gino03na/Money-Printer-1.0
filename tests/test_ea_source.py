@@ -138,6 +138,22 @@ class MoneyPrinterSourceTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, SOURCE)
 
+    def test_dashboard_components(self):
+        required = [
+            "InpDashboardEnabled",
+            "InpDashboardRefreshSeconds",
+            "UpdateDashboard",
+            "UpdateHistoryStats",
+            "UpdateOpenPositions",
+            "UpdateEquityStats",
+            "HistorySelect",
+            "OnTimer",
+            "Comment",
+        ]
+        for token in required:
+            with self.subTest(token=token):
+                self.assertIn(token, SOURCE)
+
     def test_delimiters_are_balanced(self):
         self.assertTrue(delimiters_are_balanced(SOURCE))
 
