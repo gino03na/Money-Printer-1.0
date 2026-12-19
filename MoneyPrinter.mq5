@@ -11,6 +11,8 @@ input string InpComment = "Money Printer 1.0";
 input group "Timeframes and trend"
 input ENUM_TIMEFRAMES InpTrendTimeframe = PERIOD_M15;
 input ENUM_TIMEFRAMES InpEntryTimeframe = PERIOD_M5;
+input bool InpUseHigherTimeframe = true;
+input ENUM_TIMEFRAMES InpHigherTimeframe = PERIOD_H1;
 input int InpFastEMA = 50;
 input int InpSlowEMA = 200;
 
@@ -18,6 +20,18 @@ input group "Candlestick signals"
 input bool InpUseEngulfing = true;
 input bool InpUsePinBar = true;
 input bool InpUseInsideBar = true;
+
+input group "Confluence filters"
+input bool InpUseRSI = true;
+input int InpRSIPeriod = 14;
+input double InpRSIThreshold = 50.0;
+input bool InpUseMACD = true;
+input int InpMACDFast = 12;
+input int InpMACDSlow = 26;
+input int InpMACDSignal = 9;
+input bool InpUseATRFilter = true;
+input double InpMinATRPercent = 0.01;
+input double InpMaxATRPercent = 1.0;
 
 input group "Risk and exits"
 input double InpRiskPercent = 1.0;
@@ -28,6 +42,21 @@ input double InpMaxSpreadATR = 0.1;
 input double InpMaxDailyLossPercent = 3.0;
 input bool InpBreakEvenEnabled = true;
 input double InpBreakEvenR = 1.0;
+input bool InpUseTrailingStop = true;
+input double InpTrailStartR = 1.5;
+input double InpTrailDistanceATR = 1.0;
+input bool InpUsePartialClose = false;
+input double InpPartialCloseR = 1.0;
+input double InpPartialClosePercent = 50.0;
+
+input group "Trading session"
+input bool InpUseSessionFilter = false;
+input int InpSessionStartHour = 8;
+input int InpSessionEndHour = 16;
+input bool InpAvoidRollover = true;
+input int InpRolloverHour = 0;
+input int InpRolloverMinute = 0;
+input int InpRolloverWindowMinutes = 15;
 
 struct Candle
 {
@@ -45,6 +74,7 @@ int DayMonth = -1;
 int DayDay = -1;
 double DayStartEquity = 0.0;
 bool DailyHalted = false;
+ulong PartialClosedTickets[];
 
 Candle ReadCandle(ENUM_TIMEFRAMES timeframe, int shift)
 {
@@ -123,6 +153,79 @@ bool BearTrend()
    double fast = iMA(_Symbol, InpTrendTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
    double slow = iMA(_Symbol, InpTrendTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
    return closePrice < fast && fast < slow;
+}
+
+bool TrendConfirmed(bool buy)
+{
+   if(buy && !BullTrend())
+      return false;
+   if(!buy && !BearTrend())
+      return false;
+   if(!InpUseHigherTimeframe)
+      return true;
+   double closePrice = iClose(_Symbol, InpHigherTimeframe, 1);
+   double fast = iMA(_Symbol, InpHigherTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
+   double slow = iMA(_Symbol, InpHigherTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE, 1);
+   if(buy)
+      return closePrice > fast && fast > slow;
+   return closePrice < fast && fast < slow;
+}
+
+bool ConfluenceConfirmed(bool buy, double atr)
+{
+   double price = buy ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(price == 0.0 || atr <= 0.0)
+      return false;
+   if(InpUseATRFilter)
+   {
+      double atrPercent = atr / MathAbs(price) * 100.0;
+      if(atrPercent < InpMinATRPercent || atrPercent > InpMaxATRPercent)
+         return false;
+   }
+   if(InpUseRSI)
+   {
+      double rsi = iRSI(_Symbol, InpEntryTimeframe, InpRSIPeriod, PRICE_CLOSE, 1);
+      if(buy && rsi <= InpRSIThreshold)
+         return false;
+      if(!buy && rsi >= InpRSIThreshold)
+         return false;
+   }
+   if(InpUseMACD)
+   {
+      double main = iMACD(_Symbol, InpEntryTimeframe, InpMACDFast, InpMACDSlow, InpMACDSignal, PRICE_CLOSE, MODE_MAIN, 1);
+      double signal = iMACD(_Symbol, InpEntryTimeframe, InpMACDFast, InpMACDSlow, InpMACDSignal, PRICE_CLOSE, MODE_SIGNAL, 1);
+      if(buy && main <= signal)
+         return false;
+      if(!buy && main >= signal)
+         return false;
+   }
+   return true;
+}
+
+bool WithinTradingSession()
+{
+   MqlDateTime now;
+   TimeToStruct(TimeCurrent(), now);
+   int currentMinute = now.hour * 60 + now.min;
+   if(InpAvoidRollover && InpRolloverWindowMinutes > 0)
+   {
+      int rolloverMinute = InpRolloverHour * 60 + InpRolloverMinute;
+      int distance = currentMinute - rolloverMinute;
+      if(distance < 0)
+         distance = -distance;
+      int circularDistance = 24 * 60 - distance;
+      if(circularDistance < distance)
+         distance = circularDistance;
+      if(distance < InpRolloverWindowMinutes)
+         return false;
+   }
+   if(!InpUseSessionFilter || InpSessionStartHour == InpSessionEndHour)
+      return true;
+   int startMinute = InpSessionStartHour * 60;
+   int endMinute = InpSessionEndHour * 60;
+   if(startMinute < endMinute)
+      return currentMinute >= startMinute && currentMinute < endMinute;
+   return currentMinute >= startMinute || currentMinute < endMinute;
 }
 
 double NormalizePrice(double price)
@@ -217,7 +320,7 @@ void OpenTrade(bool buy, double atr)
 
 void EvaluateEntry()
 {
-   if(HasOpenPosition())
+   if(HasOpenPosition() || !WithinTradingSession())
       return;
    Candle signal = ReadCandle(InpEntryTimeframe, 1);
    Candle previous = ReadCandle(InpEntryTimeframe, 2);
@@ -249,24 +352,57 @@ void EvaluateEntry()
    }
    if(buySignal == sellSignal)
       return;
-   bool bull = BullTrend();
-   bool bear = BearTrend();
-   if(buySignal && bull && !bear)
+   if(buySignal && TrendConfirmed(true) && ConfluenceConfirmed(true, atr))
       OpenTrade(true, atr);
-   else if(sellSignal && bear && !bull)
+   else if(sellSignal && TrendConfirmed(false) && ConfluenceConfirmed(false, atr))
       OpenTrade(false, atr);
 }
 
-void ManageBreakEven()
+bool WasPartialClosed(ulong ticket)
 {
-   if(!InpBreakEvenEnabled)
+   for(int i = 0; i < ArraySize(PartialClosedTickets); i++)
+   {
+      if(PartialClosedTickets[i] == ticket)
+         return true;
+   }
+   return false;
+}
+
+void MarkPartialClosed(ulong ticket)
+{
+   if(WasPartialClosed(ticket))
       return;
+   int size = ArraySize(PartialClosedTickets);
+   ArrayResize(PartialClosedTickets, size + 1);
+   PartialClosedTickets[size] = ticket;
+}
+
+bool LastTradeSucceeded()
+{
+   uint retcode = trade.ResultRetcode();
+   return retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_PLACED;
+}
+
+double InitialRiskMoney(double entry, double takeProfit, double volume)
+{
+   if(takeProfit == 0.0 || volume <= 0.0 || InpRewardRisk <= 0.0)
+      return 0.0;
    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    if(tickSize <= 0.0 || tickValue <= 0.0)
-      return;
+      return 0.0;
+   double initialRiskPrice = MathAbs(takeProfit - entry) / InpRewardRisk;
+   return (initialRiskPrice / tickSize) * tickValue * volume;
+}
+
+void ManagePositions()
+{
+   double atr = iATR(_Symbol, InpEntryTimeframe, InpATRPeriod, 1);
    long stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    double minDistance = stopsLevel * _Point;
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double stepLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   bool hedging = AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       ulong ticket = PositionGetTicket(i);
@@ -281,31 +417,81 @@ void ManageBreakEven()
       double takeProfit = PositionGetDouble(POSITION_TP);
       double volume = PositionGetDouble(POSITION_VOLUME);
       double profit = PositionGetDouble(POSITION_PROFIT);
-      if(stopLoss <= 0.0 || volume <= 0.0)
+      if(entry == 0.0 || volume <= 0.0 || takeProfit == 0.0)
          continue;
-      double riskMoney = (MathAbs(entry - stopLoss) / tickSize) * tickValue * volume;
-      if(riskMoney <= 0.0 || profit < riskMoney * InpBreakEvenR)
+      double riskMoney = InitialRiskMoney(entry, takeProfit, volume);
+      if(riskMoney <= 0.0)
          continue;
-      if(type == POSITION_TYPE_BUY)
+      if(InpUsePartialClose && hedging && !WasPartialClosed(ticket) &&
+         profit >= riskMoney * InpPartialCloseR && volume > minLot && stepLot > 0.0)
       {
-         if(stopLoss >= entry)
-            continue;
-         double closePrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-         if(closePrice - entry < minDistance)
+         double closeVolume = NormalizeDouble(volume * InpPartialClosePercent / 100.0, LotDigits(stepLot));
+         if(closeVolume >= minLot && closeVolume < volume)
+         {
+            bool sent = trade.PositionClosePartial(ticket, closeVolume);
+            if(sent && LastTradeSucceeded())
+               MarkPartialClosed(ticket);
+            else
+               Print("Money Printer 1.0: partial close failed: ", trade.ResultRetcodeDescription());
+         }
+         continue;
+      }
+      bool trailActive = InpUseTrailingStop && atr > 0.0 && profit >= riskMoney * InpTrailStartR;
+      if(trailActive)
+      {
+         double trailDistance = atr * InpTrailDistanceATR;
+         if(type == POSITION_TYPE_BUY)
+         {
+            double closePrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+            double candidate = NormalizePrice(closePrice - trailDistance);
+            if((stopLoss == 0.0 || candidate > stopLoss) && closePrice - candidate >= minDistance)
+            {
+               bool sent = trade.PositionModify(ticket, candidate, takeProfit);
+               if(sent && LastTradeSucceeded())
+                  continue;
+               Print("Money Printer 1.0: trailing stop failed: ", trade.ResultRetcodeDescription());
+            }
+         }
+         else if(type == POSITION_TYPE_SELL)
+         {
+            double closePrice = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+            double candidate = NormalizePrice(closePrice + trailDistance);
+            if((stopLoss == 0.0 || candidate < stopLoss) && candidate - closePrice >= minDistance)
+            {
+               bool sent = trade.PositionModify(ticket, candidate, takeProfit);
+               if(sent && LastTradeSucceeded())
+                  continue;
+               Print("Money Printer 1.0: trailing stop failed: ", trade.ResultRetcodeDescription());
+            }
+         }
+         else
             continue;
       }
-      else if(type == POSITION_TYPE_SELL)
+      if(InpBreakEvenEnabled && profit >= riskMoney * InpBreakEvenR)
       {
-         if(stopLoss <= entry)
+         double breakEven = NormalizePrice(entry);
+         if(type == POSITION_TYPE_BUY)
+         {
+            if(stopLoss != 0.0 && stopLoss >= breakEven)
+               continue;
+            double closePrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+            if(closePrice - breakEven < minDistance)
+               continue;
+         }
+         else if(type == POSITION_TYPE_SELL)
+         {
+            if(stopLoss != 0.0 && stopLoss <= breakEven)
+               continue;
+            double closePrice = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+            if(breakEven - closePrice < minDistance)
+               continue;
+         }
+         else
             continue;
-         double closePrice = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-         if(entry - closePrice < minDistance)
-            continue;
+         bool sent = trade.PositionModify(ticket, breakEven, takeProfit);
+         if(!sent || !LastTradeSucceeded())
+            Print("Money Printer 1.0: break-even modification failed: ", trade.ResultRetcodeDescription());
       }
-      else
-         continue;
-      if(!trade.PositionModify(ticket, NormalizePrice(entry), takeProfit))
-         Print("Money Printer 1.0: break-even modification failed: ", trade.ResultRetcodeDescription());
    }
 }
 
@@ -319,7 +505,8 @@ void CloseAllPositions()
       if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
          PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber)
       {
-         if(!trade.PositionClose(ticket))
+         bool sent = trade.PositionClose(ticket);
+         if(!sent || !LastTradeSucceeded())
             Print("Money Printer 1.0: position close failed: ", trade.ResultRetcodeDescription());
       }
    }
@@ -356,11 +543,35 @@ int OnInit()
       InpMaxSpreadATR <= 0.0 || InpMaxDailyLossPercent < 0.0 ||
       InpMaxDailyLossPercent >= 100.0 || InpBreakEvenR <= 0.0)
       return INIT_PARAMETERS_INCORRECT;
+   if(InpUseRSI && (InpRSIPeriod < 1 || InpRSIThreshold < 0.0 || InpRSIThreshold > 100.0))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpUseMACD && (InpMACDFast < 1 || InpMACDSlow <= InpMACDFast || InpMACDSignal < 1))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpUseATRFilter && (InpMinATRPercent < 0.0 || InpMaxATRPercent <= InpMinATRPercent))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpUseTrailingStop && (InpTrailStartR <= 0.0 || InpTrailDistanceATR <= 0.0))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpUsePartialClose &&
+      (InpPartialCloseR <= 0.0 || InpPartialClosePercent <= 0.0 || InpPartialClosePercent >= 100.0))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpUseSessionFilter &&
+      (InpSessionStartHour < 0 || InpSessionStartHour > 23 ||
+       InpSessionEndHour < 0 || InpSessionEndHour > 23))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpAvoidRollover &&
+      (InpRolloverHour < 0 || InpRolloverHour > 23 ||
+       InpRolloverMinute < 0 || InpRolloverMinute > 59 ||
+       InpRolloverWindowMinutes < 0 || InpRolloverWindowMinutes > 720))
+      return INIT_PARAMETERS_INCORRECT;
+   if(InpUsePartialClose &&
+      AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
+      Print("Money Printer 1.0: partial close requires a hedging account");
    trade.SetExpertMagicNumber(InpMagicNumber);
    trade.SetDeviationInPoints(50);
    trade.SetTypeFillingBySymbol(_Symbol);
    LastEntryBarTime = iTime(_Symbol, InpEntryTimeframe, 0);
    DayStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+   ArrayResize(PartialClosedTickets, 0);
    Print("Money Printer 1.0 initialized");
    return INIT_SUCCEEDED;
 }
@@ -375,7 +586,7 @@ void OnTick()
    UpdateDailyLoss();
    if(DailyHalted)
       return;
-   ManageBreakEven();
+   ManagePositions();
    datetime entryBarTime = iTime(_Symbol, InpEntryTimeframe, 0);
    if(entryBarTime <= 0)
       return;

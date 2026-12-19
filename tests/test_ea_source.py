@@ -80,8 +80,12 @@ class MoneyPrinterSourceTests(unittest.TestCase):
             "BullishInsideBreakout",
             "BearishInsideBreakout",
             "iATR",
+            "iRSI",
+            "iMACD",
             "CalculateLot",
-            "ManageBreakEven",
+            "TrendConfirmed",
+            "ConfluenceConfirmed",
+            "ManagePositions",
             "UpdateDailyLoss",
         ]
         for token in required:
@@ -96,6 +100,20 @@ class MoneyPrinterSourceTests(unittest.TestCase):
             "SYMBOL_VOLUME_STEP",
             "SYMBOL_TRADE_STOPS_LEVEL",
             "DailyHalted",
+        ]
+        for token in required:
+            with self.subTest(token=token):
+                self.assertIn(token, SOURCE)
+
+    def test_advanced_management_components(self):
+        required = [
+            "InpUseTrailingStop",
+            "InpUsePartialClose",
+            "PositionModify",
+            "PositionClosePartial",
+            "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING",
+            "WithinTradingSession",
+            "InpAvoidRollover",
         ]
         for token in required:
             with self.subTest(token=token):
