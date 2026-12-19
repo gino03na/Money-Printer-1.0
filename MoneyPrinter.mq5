@@ -83,15 +83,13 @@ int RSIHandle = INVALID_HANDLE;
 int MACDHandle = INVALID_HANDLE;
 int ATRHandle = INVALID_HANDLE;
 
-Candle ReadCandle(ENUM_TIMEFRAMES timeframe, int shift)
+void ReadCandle(ENUM_TIMEFRAMES timeframe, int shift, Candle &candle)
 {
-   Candle candle;
    candle.time = iTime(_Symbol, timeframe, shift);
    candle.open = iOpen(_Symbol, timeframe, shift);
    candle.high = iHigh(_Symbol, timeframe, shift);
    candle.low = iLow(_Symbol, timeframe, shift);
    candle.close = iClose(_Symbol, timeframe, shift);
-   return candle;
 }
 
 bool BullishEngulfing(const Candle &current, const Candle &previous)
@@ -382,9 +380,12 @@ void EvaluateEntry()
 {
    if(HasOpenPosition() || !WithinTradingSession())
       return;
-   Candle signal = ReadCandle(InpEntryTimeframe, 1);
-   Candle previous = ReadCandle(InpEntryTimeframe, 2);
-   Candle prior = ReadCandle(InpEntryTimeframe, 3);
+   Candle signal;
+   Candle previous;
+   Candle prior;
+   ReadCandle(InpEntryTimeframe, 1, signal);
+   ReadCandle(InpEntryTimeframe, 2, previous);
+   ReadCandle(InpEntryTimeframe, 3, prior);
    if(signal.time == 0 || previous.time == 0 || prior.time == 0)
       return;
    double atr = ReadATR();
